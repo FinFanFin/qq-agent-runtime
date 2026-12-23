@@ -1,0 +1,27 @@
+services:
+  qq-agent-runtime:
+    build:
+      context: .
+      dockerfile: Containerfile
+      args:
+        INSTALL_NODE: "0"
+    image: qq-agent-runtime:0.4.0
+    container_name: qq-agent-runtime
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    volumes:
+      # 将 config.yaml 放在宿主机 ./data/config.yaml，并保持 .env 在 ./data 之外以防脚本读取密钥
+      - ./data:/opt/data
+    # 如需在容器内访问宿主机 127.0.0.1:18766 上的 cli-bridge，取消下方 extra_hosts 注释并在 .env 设置：
+    # CLI_BRIDGE_BASE_URL=http://host.docker.internal:18766
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+    command: ["run", "--config", "/opt/data/config.yaml"]

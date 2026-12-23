@@ -1,0 +1,58 @@
+# ==============================================================================
+# GitHub MCP 接入配置片段（可合并至 config.yaml 的 mcp_servers 节点）
+# 提供两种主流接入方式：
+#   方式 A：Streamable HTTP 远程端点（纯 Python 镜像零 Node.js 依赖即可直连）
+#   方式 B：本地 stdio 子进程（宿主机或构建镜像传入 --build-arg INSTALL_NODE=1）
+# ==============================================================================
+
+mcp_servers:
+  # 方式 A：GitHub 官方远程 Streamable HTTP MCP（推荐容器部署使用）
+  # 在 .env 中设置：GITHUB_BEARER_HEADER="Bearer <your_github_pat>"
+  github_remote:
+    enabled: false
+    transport: streamable_http
+    url: https://api.githubcopilot.com/mcp/
+    headers_from_env:
+      Authorization: GITHUB_BEARER_HEADER
+    include_tools:
+      - get_file_contents
+      - list_commits
+      - list_issues
+      - get_issue
+      - list_pull_requests
+      - get_pull_request
+      - get_pull_request_files
+      - create_issue
+      - add_issue_comment
+      - create_pull_request_review
+      - merge_pull_request
+    approval_required_tools:
+      - create_issue
+      - add_issue_comment
+      - create_pull_request_review
+      - merge_pull_request
+    timeout_seconds: 60.0
+
+  # 方式 B：本地 stdio MCP 子进程（仅注入 GITHUB_PERSONAL_ACCESS_TOKEN，隔离其他机器人密钥）
+  github_stdio:
+    enabled: false
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env_from_env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: GITHUB_PERSONAL_ACCESS_TOKEN
+    include_tools:
+      - get_file_contents
+      - list_commits
+      - list_issues
+      - get_issue
+      - list_pull_requests
+      - get_pull_request
+      - create_issue
+      - add_issue_comment
+      - merge_pull_request
+    approval_required_tools:
+      - create_issue
+      - add_issue_comment
+      - merge_pull_request
+    timeout_seconds: 60.0

@@ -1,0 +1,108 @@
+# ==============================================================================
+# 研发协作群（Work Profile + 外部 MCP + 同发起人写操作审批）完整配置示例
+# 在 .env 中提供：QQ_APP_ID, QQ_CLIENT_SECRET, LLM_API_KEY, GITHUB_BEARER_HEADER（如 "Bearer <pat>"）
+# ==============================================================================
+
+data_dir: ./data
+skills_dir: ./skills
+approval_ttl_seconds: 300
+
+qq:
+  app_id_env: QQ_APP_ID
+  client_secret_env: QQ_CLIENT_SECRET
+  group_policy: allowlist
+  allowed_groups: []
+  dm_policy: allowlist
+  dm_allowed_users:
+    - USER_OPENID_PLACEHOLDER_ADMIN
+  admin_users:
+    - USER_OPENID_PLACEHOLDER_ADMIN
+  dm_profile: work
+  debounce_seconds: 1.5
+  bot_name: DevBot
+
+models:
+  main_work:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5.4
+    max_output_tokens: 4096
+    capabilities:
+      vision: true
+      prompt_cache: true
+      max_context_tokens: 128000
+  fast_util:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5-mini
+    max_output_tokens: 2048
+    capabilities:
+      vision: false
+      prompt_cache: true
+      max_context_tokens: 64000
+
+mcp_servers:
+  github:
+    enabled: true
+    transport: streamable_http
+    url: https://api.githubcopilot.com/mcp/
+    headers_from_env:
+      Authorization: GITHUB_BEARER_HEADER
+    include_tools:
+      # 只读工具：直接放行，亦可供 background_task 只读调研子智能体使用
+      - get_file_contents
+      - list_commits
+      - list_issues
+      - get_issue
+      - list_pull_requests
+      - get_pull_request
+      - get_pull_request_files
+      - get_pull_request_comments
+      # 写操作工具：强制进入 ApprovalMiddleware，必须由当轮发起人点击按钮或发送 /approve APR-XXXX 确认
+      - create_issue
+      - add_issue_comment
+      - create_pull_request_review
+      - merge_pull_request
+    approval_required_tools:
+      - create_issue
+      - add_issue_comment
+      - create_pull_request_review
+      - merge_pull_request
+    timeout_seconds: 60.0
+
+security:
+  blocked_bypass_markers:
+    - api.github.com
+
+profiles:
+  work:
+    backend: builtin
+    model: main_work
+    summary_model: fast_util
+    builtin_tools:
+      - qq_history
+      - qq_media
+      - qq_quote
+      - qq_send_image
+      - group_memory
+      - load_skill
+      - skill_manage
+      - web_search
+      - web_fetch
+      - cron_manage
+      - workspace_exec
+      - background_task
+    mcp_servers: [github]
+    workspace:
+      enabled: true
+      scope: work
+      allow_script_exec: false
+
+default_profile: work
+
+groups:
+  GROUP_OPENID_PLACEHOLDER_WORK:
+    profile: work
+    name: 研发协作群

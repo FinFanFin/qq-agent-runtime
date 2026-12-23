@@ -1,0 +1,191 @@
+# ==============================================================================
+# qq-agent-runtime v0.4.0 宿主机 CLI Agent (ACP v1) 桥接服务配置模板
+# 复制为 cli-bridge.yaml 在宿主机运行：
+#   qq-agent-runtime cli-bridge --config cli-bridge.yaml --env-file ~/.config/qq-cli-bridge/.env
+#
+# 共享数据卷路径重要说明：
+#   当开启 `qq_mcp.enabled: true`（让 CLI Agent 直接使用 qq_history / qq_media / qq_quote /
+#   qq_send_image / group_memory / load_skill / cron_manage 等内置按群隔离工具）时，
+#   `qq_mcp.data_dir` 必须指向与机器人主进程（或容器 /opt/data 挂载源）**同一个宿主机数据目录**
+#   （例如宿主机 `./data`，对应容器 `-v ./data:/opt/data`）。媒体缓存采用相对路径存储，跨挂载前缀可直接命中。
+#
+# 安全与隔离原则：
+#   1. 仅监听回环地址 127.0.0.1:18766，强制 Bearer Token (CLI_BRIDGE_SECRET) 常量时间鉴权，绝不暴露公网；
+#   2. proxy_url 默认留空 ""；填写时仅注入对应 CLI 子进程环境，绝不污染机器人或 QQ 官方 API 流量；
+#   3. 宿主机 permission_policy 为硬安全上限（deny_all > readonly > approve_writes > allow_all），客户端无法越权提升。
+# ==============================================================================
+
+server:
+  host: 127.0.0.1
+  port: 18766
+  secret_env: CLI_BRIDGE_SECRET
+  state_file: ./data/cli_sessions.json
+  max_concurrent_processes: 2             # 控制宿主机同时存活的最大 CLI 进程数（满池按 LRU 自动驱逐空闲进程）
+  acquire_timeout_seconds: 30.0           # 进程池满且全忙时的最大排队等待秒数
+
+agents:
+  # ----------------------------------------------------------------------------
+  # 1. Claude Code (via @agentclientprotocol/claude-agent-acp)
+  # ----------------------------------------------------------------------------
+  claude_code:
+    protocol: acp
+    command: npx
+    args: ["-y", "@agentclientprotocol/claude-agent-acp"]
+    cwd: ./workspaces/work
+    create_cwd: true
+    proxy_url: ""                         # 可选：如 http://127.0.0.1:7890（仅作用于本 CLI 子进程）
+    no_proxy: 127.0.0.1,localhost
+    permission_policy: approve_writes     # 写文件/执行命令须经 QQ 群发起人点击按钮或 /approve 审批
+    resume_sessions: true
+    idle_timeout_seconds: 900.0
+    turn_timeout_seconds: 300.0
+    env: {}
+    env_from_env:
+      ANTHROPIC_API_KEY: CLAUDE_CLI_API_KEY
+    mcp_servers: []
+    qq_mcp:
+      enabled: true
+      data_dir: ./data                    # 指向宿主机共享数据卷目录（与容器 /opt/data 同一物理目录）
+      skills_dir: ./skills
+      profile: work
+
+  # ----------------------------------------------------------------------------
+  # 2. OpenAI Codex CLI (via @agentclientprotocol/codex-acp)
+  # ----------------------------------------------------------------------------
+  codex_cli:
+    protocol: acp
+    command: npx
+    args: ["-y", "@agentclientprotocol/codex-acp"]
+    cwd: ./workspaces/work
+    create_cwd: true
+    proxy_url: ""
+    no_proxy: 127.0.0.1,localhost
+    permission_policy: approve_writes
+    resume_sessions: true
+    idle_timeout_seconds: 900.0
+    turn_timeout_seconds: 300.0
+    env: {}
+    env_from_env:
+      OPENAI_API_KEY: CODEX_CLI_API_KEY
+    mcp_servers: []
+    qq_mcp:
+      enabled: true
+      data_dir: ./data
+      skills_dir: ./skills
+      profile: work
+
+  # ----------------------------------------------------------------------------
+  # 3. Google Gemini CLI (`gemini --acp`)
+  # ----------------------------------------------------------------------------
+  gemini_cli:
+    protocol: acp
+    command: gemini
+    args: ["--acp"]
+    cwd: ./workspaces/casual
+    create_cwd: true
+    proxy_url: ""
+    no_proxy: 127.0.0.1,localhost
+    permission_policy: readonly           # 物理锁定只读（仅放行 read/search/fetch/think 与白名单 qq_mcp）
+    resume_sessions: true
+    idle_timeout_seconds: 900.0
+    turn_timeout_seconds: 180.0
+    env: {}
+    env_from_env: {}
+    mcp_servers: []
+    qq_mcp:
+      enabled: true
+      data_dir: ./data
+      skills_dir: ./skills
+      profile: casual
+
+  # ----------------------------------------------------------------------------
+  # 4. OpenCode CLI (`opencode acp`)
+  # ----------------------------------------------------------------------------
+  opencode_cli:
+    protocol: acp
+    command: opencode
+    args: ["acp"]
+    cwd: ./workspaces/work
+    create_cwd: true
+    proxy_url: ""
+    no_proxy: 127.0.0.1,localhost
+    permission_policy: approve_writes
+    resume_sessions: true
+    idle_timeout_seconds: 900.0
+    turn_timeout_seconds: 240.0
+    env: {}
+    env_from_env: {}
+    mcp_servers: []
+    qq_mcp:
+      enabled: true
+      data_dir: ./data
+      skills_dir: ./skills
+      profile: work
+
+  # ----------------------------------------------------------------------------
+  # 5. Antigravity CLI (`agy acp`) — 闲聊只读实例与研发审批实例
+  # ----------------------------------------------------------------------------
+  agy_casual:
+    protocol: acp
+    command: agy
+    args: ["acp"]
+    cwd: ./workspaces/casual
+    create_cwd: true
+    proxy_url: ""
+    no_proxy: 127.0.0.1,localhost
+    auth_method: ""
+    config_options: {}
+    mode: ""
+    permission_policy: readonly
+    resume_sessions: true
+    idle_timeout_seconds: 900.0
+    turn_timeout_seconds: 120.0
+    env: {}
+    env_from_env: {}
+    mcp_servers: []
+    qq_mcp:
+      enabled: true
+      data_dir: ./data
+      skills_dir: ./skills
+      profile: casual
+      tools:
+        - qq_history
+        - qq_media
+        - qq_quote
+        - qq_send_image
+        - group_memory
+        - load_skill
+        - cron_manage
+
+  agy_work:
+    protocol: acp
+    command: agy
+    args: ["acp"]
+    cwd: ./workspaces/work
+    create_cwd: true
+    proxy_url: ""
+    no_proxy: 127.0.0.1,localhost
+    auth_method: ""
+    config_options: {}
+    mode: ""
+    permission_policy: approve_writes
+    resume_sessions: true
+    idle_timeout_seconds: 900.0
+    turn_timeout_seconds: 300.0
+    env: {}
+    env_from_env: {}
+    mcp_servers: []
+    qq_mcp:
+      enabled: true
+      data_dir: ./data
+      skills_dir: ./skills
+      profile: work
+      tools:
+        - qq_history
+        - qq_media
+        - qq_quote
+        - qq_send_image
+        - group_memory
+        - load_skill
+        - skill_manage
+        - cron_manage

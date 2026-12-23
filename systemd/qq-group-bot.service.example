@@ -1,0 +1,35 @@
+[Unit]
+Description=qq-agent-runtime Official QQ Bot Service (Rootless Podman)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+# 安全建议：将密钥文件 .env（chmod 600）放在持久化数据卷 /opt/data 之外的 %h/.config/qq-agent-runtime/.env，
+# 仅通过 --env-file 注入主进程内存，确保容器文件系统内不存在 .env 文件，阻断脚本子进程磁盘读取风险。
+# 若启用宿主机 cli-bridge（监听 127.0.0.1:18766），保留 --network=slirp4netns:allow_host_loopback=true
+# 并在 .env 中设置 CLI_BRIDGE_BASE_URL=http://10.0.2.2:18766 与 CLI_BRIDGE_SECRET。
+ExecStartPre=-/usr/bin/podman rm -f qq-agent-runtime
+ExecStart=/usr/bin/podman run \
+    --rm \
+    --name qq-agent-runtime \
+    --userns=keep-id \
+    --network=slirp4netns:allow_host_loopback=true \
+    --read-only \
+    --tmpfs /tmp:rw,noexec,nosuid \
+    --memory=1g \
+    --pids-limit=256 \
+    --security-opt=no-new-privileges:true \
+    --cap-drop=ALL \
+    --env-file=%h/.config/qq-agent-runtime/.env \
+    -v %h/qq-agent-runtime-data:/opt/data:Z \
+    localhost/qq-agent-runtime:0.4.0 \
+    run --config /opt/data/config.yaml
+ExecStop=/usr/bin/podman stop -t 20 qq-agent-runtime
+
+[Install]
+WantedBy=default.target

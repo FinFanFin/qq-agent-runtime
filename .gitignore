@@ -1,0 +1,52 @@
+# Byte-compiled / packaging
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Local secrets & runtime configuration (NEVER commit)
+.env
+.env.*
+!.env.example
+config.yaml
+cli-bridge.yaml
+*.local.yaml
+*.local.yml
+keys.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Persistent runtime data, SQLite ledgers, media caches & workspaces
+data/
+workspaces/
+out/
+work_tmp/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.jsonl
+*.log
+
+# Test / IDE caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.DS_Store
+Thumbs.db

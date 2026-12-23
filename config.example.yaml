@@ -1,0 +1,165 @@
+# ==============================================================================
+# qq-agent-runtime v0.4.0 最小安全默认配置模板（内置多模型 API + MCP + ACP v1 CLI 桥接）
+# 复制为 config.yaml 并填入真实群/用户 OpenID（切勿在配置文件中直接硬编码真实密钥）
+#
+# 文件驱动人设与项目规范（免重启，修改文件后新会话或管理员发送 /reload 即热生效）：
+#   1. data/SOUL.md                         : 全局机器人身份与人设
+#   2. data/profiles/<profile>/SOUL.md      : 按 Profile（casual / work）叠加人设
+#   3. data/groups/<safe_group_id>/SOUL.md  : 按单群或私聊叠加人设
+#   4. data/workspace/<scope>/AGENTS.md     : 工作区项目规范（仅 workspace.enabled=true 时启用，自动拦截提示词注入）
+# ==============================================================================
+
+data_dir: ./data
+skills_dir: ./skills
+timezone: ""               # 可选 IANA 时区（如 Asia/Shanghai、UTC；留空使用系统本地时区）
+approval_ttl_seconds: 300
+
+qq:
+  app_id_env: QQ_APP_ID
+  client_secret_env: QQ_CLIENT_SECRET
+  transport: websocket       # websocket（默认长连接）| webhook（官方 HTTP 回调模式，完整示例见 examples/config.webhook.yaml）
+  intents: 33554432          # 1 << 25 (GROUP_AND_C2C_EVENT)
+  markdown_support: true
+  use_approval_keyboard: true
+  group_policy: allowlist    # open | allowlist（首次获取群 OpenID 时可短暂设为 open，拿到后切回 allowlist）
+  allowed_groups: []
+  dm_policy: disabled        # disabled | allowlist | open
+  dm_allowed_users: []       # 允许私聊的 QQ user_openid 白名单（默认自动拥有管理员权限）
+  admin_users: []            # 群聊管理员 member_openid 列表（允许执行 /model 切换与 /reload 热重载）
+  dm_profile: work           # 私聊使用的 Profile
+  debounce_seconds: 1.5
+  bot_name: QQBot
+  history:
+    retention_days: 90
+    max_messages_per_group: 100000
+    session_idle_hours: 12
+    session_bootstrap_hours: 12
+    media_cache_retention_hours: 72
+    media_approval_bytes: 20971520
+    media_absolute_max_bytes: 536870912
+
+models:
+  main_work:
+    driver: openai_chat      # openai_chat | openai_responses | anthropic
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5.4
+    max_output_tokens: 4096
+    capabilities:
+      vision: true
+      pdf_native: false
+      tool_role_images: false
+      prompt_cache: true
+      max_context_tokens: 128000
+      # use_max_completion_tokens: null  # null(默认自动判定) | true | false（兼容中转站可按需显式指定）
+  fast_util:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5-mini
+    max_output_tokens: 2048
+    capabilities:
+      vision: false
+      tool_role_images: false
+      prompt_cache: true
+      max_context_tokens: 64000
+
+# 外部 MCP 服务按需挂载（GitHub 等完整示例见 examples/mcp-github.yaml 与 examples/config.work-mcp.yaml）
+mcp_servers: {}
+
+web_search:
+  provider: auto             # auto | tavily | bocha | brave | searxng | bing_cn | none
+  cache_ttl_seconds: 300     # 相同 (query, limit) 5 分钟 LRU 内存缓存
+  fallback_to_keyless: true  # 已配置搜索源运行时异常自动回退免 Key bing_cn（可设为 false 禁止外发至 Bing）
+  jina_fallback: false       # 默认关闭；开启后在网页反爬/SPA 空壳时经 SSRF 校验后尝试 r.jina.ai 提取正文
+
+# 可选：额外禁止工作区脚本/记忆探测的受控域名或内部标记（MCP env_from_env 键名会自动纳入保护）
+security:
+  blocked_bypass_markers: []
+
+# 可选：通用 CLI Agent（标准 ACP v1 协议）宿主机桥接与 Agent 定义
+# 切换某 Profile 为 CLI 驱动时，将该 Profile 的 backend 改为 cli 并指定 cli_agent（故障直报，绝不静默降级）
+cli_bridge:
+  base_url_env: CLI_BRIDGE_BASE_URL
+  base_url: http://127.0.0.1:18766
+  secret_env: CLI_BRIDGE_SECRET
+  timeout_seconds: 240.0
+
+cli_agents:
+  claude_code:
+    mode: remote_bridge                   # remote_bridge（调宿主机 cli-bridge）| local_acp（原生进程直连）
+    remote_agent: claude_code
+    permission_policy: approve_writes     # deny_all | readonly | approve_writes | allow_all
+    turn_timeout_seconds: 300.0
+    send_images: true
+  codex_cli:
+    mode: remote_bridge
+    remote_agent: codex_cli
+    permission_policy: approve_writes
+    turn_timeout_seconds: 300.0
+    send_images: true
+  gemini_cli:
+    mode: remote_bridge
+    remote_agent: gemini_cli
+    permission_policy: readonly
+    turn_timeout_seconds: 180.0
+    send_images: true
+  opencode_cli:
+    mode: remote_bridge
+    remote_agent: opencode_cli
+    permission_policy: approve_writes
+    turn_timeout_seconds: 240.0
+    send_images: true
+  agy_casual:
+    mode: remote_bridge
+    remote_agent: agy_casual
+    permission_policy: readonly
+    turn_timeout_seconds: 120.0
+    send_images: true
+    max_images: 4
+    max_total_image_bytes: 10485760       # 10 MiB
+  agy_work:
+    mode: remote_bridge
+    remote_agent: agy_work
+    permission_policy: approve_writes
+    turn_timeout_seconds: 300.0
+    send_images: true
+
+profiles:
+  casual:
+    backend: builtin                      # builtin | cli（设为 cli 时使用 cli_agent）
+    cli_agent: agy_casual
+    model: main_work
+    summary_model: fast_util
+    max_tool_iterations: 4                # 限制闲聊群单轮最大工具迭代步数，防止联网搜索过度发散
+    builtin_tools: [qq_history, qq_media, qq_quote, qq_send_image, group_memory, load_skill, web_search, web_fetch, cron_manage]
+    mcp_servers: []
+    workspace:
+      enabled: false
+      allow_script_exec: false
+    system_prompt_extra: |
+      你在一个日常交流 QQ 群里。回答简短自然、重点清晰，少用冗长的多级标题。
+  work:
+    backend: builtin                      # builtin | cli（设为 cli 时可指向 claude_code / codex_cli / agy_work 等）
+    cli_agent: agy_work
+    model: main_work
+    summary_model: fast_util
+    builtin_tools: [qq_history, qq_media, qq_quote, qq_send_image, group_memory, load_skill, skill_manage, web_search, web_fetch, cron_manage, workspace_exec, background_task]
+    mcp_servers: []
+    workspace:
+      enabled: true
+      scope: work
+      allow_script_exec: false            # 安全默认关闭脚本执行；仅在容器/受控沙盒内按需改为 true
+    system_prompt_extra: |
+      你在一个研发协作 QQ 群里。回答严谨克制，基于代码、日志与工具返回的客观事实给出结论，不臆测未核实的信息。
+
+default_profile: casual
+
+# 按群 OpenID 绑定不同 Profile（示例占位符，请在本地 config.yaml 中替换为真实群 OpenID）
+groups:
+  GROUP_OPENID_PLACEHOLDER_CASUAL:
+    profile: casual
+    name: 日常交流群示例
+  GROUP_OPENID_PLACEHOLDER_WORK:
+    profile: work
+    name: 研发协作群示例

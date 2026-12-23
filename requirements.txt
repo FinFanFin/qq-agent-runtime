@@ -1,0 +1,10 @@
+# 核心运行依赖（轻量最小集，不安装任何重型浏览器/语音/UI 框架）
+PyYAML>=6.0.1
+httpx>=0.27.0
+websockets>=12.0
+openai>=1.50.0
+tzdata>=2024.1; sys_platform == "win32"
+
+# 可选模型与 MCP 协议官方 SDK（未安装时核心包亦可自动优雅回退到内置 HTTP/JSON-RPC 通道）
+anthropic>=0.39.0
+mcp>=1.2.0

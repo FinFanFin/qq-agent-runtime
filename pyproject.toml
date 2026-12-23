@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qq-agent-runtime"
+version = "0.4.0"
+description = "Lightweight, security-hardened Multi-Profile Agent Runtime for Official QQ Bot API v2 with MCP, Skills, FTS5 Group Ledger, and ACP v1 CLI Agent Bridge"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "FinFanFin" }
+]
+keywords = ["qq-bot", "qq-official-api", "agent-runtime", "mcp", "acp", "cli-agent"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Communications :: Chat",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  "PyYAML>=6.0.1",
+  "httpx>=0.27.0",
+  "websockets>=12.0",
+  "openai>=1.50.0",
+  "tzdata>=2024.1; sys_platform == 'win32'",
+]
+
+[project.urls]
+Homepage = "https://github.com/FinFanFin/qq-agent-runtime"
+Repository = "https://github.com/FinFanFin/qq-agent-runtime"
+Issues = "https://github.com/FinFanFin/qq-agent-runtime/issues"
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.39.0"]
+mcp = ["mcp>=1.2.0"]
+webhook = ["cryptography>=42.0.0"]
+full = [
+  "anthropic>=0.39.0",
+  "mcp>=1.2.0",
+  "cryptography>=42.0.0",
+]
+
+[project.scripts]
+qq-agent-runtime = "qq_bot.cli:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["qq_bot*", "group_history*"]
+
+[tool.setuptools.package-data]
+qq_bot = ["skills/*.md", "skills/*/*.md", "skills/*/*/*.md", "skills/*/*/*/*.md"]

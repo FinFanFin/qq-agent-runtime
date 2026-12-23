@@ -1,0 +1,97 @@
+# ==============================================================================
+# Docker / Rootless Podman 容器专用配置示例
+# 放置于宿主机 ./data/config.yaml，通过 -v ./data:/opt/data 挂载进容器：
+#   command: ["run", "--config", "/opt/data/config.yaml"]
+# ==============================================================================
+
+data_dir: /opt/data
+skills_dir: /opt/app/skills
+approval_ttl_seconds: 300
+
+qq:
+  app_id_env: QQ_APP_ID
+  client_secret_env: QQ_CLIENT_SECRET
+  intents: 33554432
+  markdown_support: true
+  use_approval_keyboard: true
+  group_policy: allowlist
+  allowed_groups: []
+  dm_policy: disabled
+  dm_allowed_users: []
+  admin_users: []
+  dm_profile: work
+  debounce_seconds: 1.5
+  bot_name: QQBot
+
+models:
+  main_work:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5.4
+    max_output_tokens: 4096
+    capabilities:
+      vision: true
+      prompt_cache: true
+      max_context_tokens: 128000
+  fast_util:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5-mini
+    max_output_tokens: 2048
+    capabilities:
+      vision: false
+      prompt_cache: true
+      max_context_tokens: 64000
+
+mcp_servers: {}
+
+web_search:
+  provider: auto
+  cache_ttl_seconds: 300
+  fallback_to_keyless: true
+  jina_fallback: false
+
+cli_bridge:
+  base_url_env: CLI_BRIDGE_BASE_URL
+  base_url: http://10.0.2.2:18766
+  secret_env: CLI_BRIDGE_SECRET
+  timeout_seconds: 240.0
+
+cli_agents:
+  claude_code:
+    mode: remote_bridge
+    remote_agent: claude_code
+    permission_policy: approve_writes
+    turn_timeout_seconds: 300.0
+    send_images: true
+
+profiles:
+  casual:
+    backend: builtin
+    model: main_work
+    summary_model: fast_util
+    max_tool_iterations: 4
+    workspace:
+      enabled: false
+      allow_script_exec: false
+  work:
+    backend: builtin
+    cli_agent: claude_code
+    model: main_work
+    summary_model: fast_util
+    workspace:
+      enabled: true
+      scope: work
+      allow_script_exec: false
+
+default_profile: casual
+
+groups:
+  GROUP_OPENID_PLACEHOLDER_CASUAL:
+    profile: casual
+    name: 容器闲聊群示例
+  GROUP_OPENID_PLACEHOLDER_WORK:
+    profile: work
+    name: 容器研发群示例

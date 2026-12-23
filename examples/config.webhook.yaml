@@ -1,0 +1,130 @@
+# ==============================================================================
+# 官方 QQ Bot API v2 HTTP Webhook 回调模式完整配置示例
+#
+# 适用场景：QQ 开放平台已全面推进 Webhook 回调接收事件（op=13 回调地址验证 + op=0 事件推送 + op=12 HTTP ACK）。
+# 额外依赖：pip install 'cryptography>=42.0.0'  （或 pip install 'qq-agent-runtime[webhook]'）
+#
+# ------------------------------------------------------------------------------
+# HTTPS 443 反向代理参考配置（QQ 开放平台要求回调地址使用公网域名 + 标准 443 HTTPS 端口）
+# ------------------------------------------------------------------------------
+# 1) Caddyfile 最简配置（自动申请与续期 Let's Encrypt 证书，原样透传 Body 字节流与签名头）：
+#
+#   bot.example.com {
+#       handle /qq/webhook {
+#           reverse_proxy 127.0.0.1:18760
+#       }
+#       respond 404
+#   }
+#
+# 2) Nginx 配置片段（切勿改写请求体字节流，否则会导致 Ed25519 验签失败）：
+#
+#   server {
+#       listen 443 ssl http2;
+#       server_name bot.example.com;
+#
+#       ssl_certificate     /etc/nginx/ssl/fullchain.pem;
+#       ssl_certificate_key /etc/nginx/ssl/privkey.pem;
+#
+#       location = /qq/webhook {
+#           client_max_body_size 2m;
+#           proxy_http_version 1.1;
+#           proxy_set_header Host $host;
+#           proxy_set_header X-Real-IP $remote_addr;
+#           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#           proxy_set_header X-Forwarded-Proto $scheme;
+#           proxy_pass_request_headers on;
+#           proxy_request_buffering on;
+#           proxy_pass http://127.0.0.1:18760/qq/webhook;
+#       }
+#   }
+#
+# 随后在 QQ 开放平台「开发设置 -> 回调配置」中填入：https://bot.example.com/qq/webhook
+# 平台发起 op=13 地址校验时，本服务将自动基于 QQ_CLIENT_SECRET 派生 Ed25519 私钥完成签名响应。
+# ==============================================================================
+
+data_dir: ./data
+skills_dir: ./skills
+timezone: Asia/Shanghai        # 可选：显式指定 IANA 时区（如 Asia/Shanghai、UTC），确保容器内定时任务时间精准
+approval_ttl_seconds: 300
+
+qq:
+  app_id_env: QQ_APP_ID
+  client_secret_env: QQ_CLIENT_SECRET
+  transport: webhook           # websocket（默认长连接）| webhook（官方 HTTP 回调模式）
+  webhook:
+    host: 127.0.0.1            # 仅监听本机回环，由宿主机 Caddy / Nginx 在 443 终止 TLS 后反代转发
+    port: 18760
+    path: /qq/webhook
+    max_body_bytes: 2097152    # 2 MiB 请求体上限防 DoS（超限返回 413）
+    verify_signature: true     # 强制开启 Ed25519 验签（fail-closed，缺失或伪造签名直接 401）
+    max_timestamp_skew_seconds: 300  # X-Signature-Timestamp 最大允许偏差秒数防重放（0 表示不限制窗口）
+  markdown_support: true
+  use_approval_keyboard: true
+  group_policy: allowlist
+  allowed_groups: []
+  dm_policy: allowlist
+  dm_allowed_users:
+    - USER_OPENID_PLACEHOLDER_ADMIN
+  admin_users:
+    - USER_OPENID_PLACEHOLDER_ADMIN
+  dm_profile: work
+  debounce_seconds: 1.5
+  bot_name: QQWebhookBot
+
+models:
+  main_work:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5.4
+    max_output_tokens: 4096
+    capabilities:
+      vision: true
+      prompt_cache: true
+      max_context_tokens: 128000
+  fast_util:
+    driver: openai_chat
+    base_url_env: LLM_BASE_URL
+    api_key_env: LLM_API_KEY
+    model: gpt-5-mini
+    max_output_tokens: 2048
+    capabilities:
+      vision: false
+      prompt_cache: true
+      max_context_tokens: 64000
+
+mcp_servers: {}
+
+web_search:
+  provider: auto
+  cache_ttl_seconds: 300
+  fallback_to_keyless: true
+  jina_fallback: false
+
+profiles:
+  casual:
+    backend: builtin
+    model: main_work
+    summary_model: fast_util
+    max_tool_iterations: 4
+    workspace:
+      enabled: false
+      allow_script_exec: false
+  work:
+    backend: builtin
+    model: main_work
+    summary_model: fast_util
+    workspace:
+      enabled: true
+      scope: work
+      allow_script_exec: false
+
+default_profile: casual
+
+groups:
+  GROUP_OPENID_PLACEHOLDER_CASUAL:
+    profile: casual
+    name: 日常交流群示例
+  GROUP_OPENID_PLACEHOLDER_WORK:
+    profile: work
+    name: 研发协作群示例

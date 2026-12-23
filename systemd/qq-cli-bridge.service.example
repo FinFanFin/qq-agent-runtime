@@ -1,0 +1,26 @@
+[Unit]
+Description=qq-agent-runtime Host CLI Agent Bridge (ACP v1 Process Pool)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=5
+TimeoutStopSec=25
+WorkingDirectory=%h/qq-agent-runtime
+
+# 密钥文件（chmod 600）建议放在独立配置目录，提供 CLI_BRIDGE_SECRET（与容器侧一致，绝不透传给 CLI 子进程）
+EnvironmentFile=%h/.config/qq-cli-bridge/.env
+
+# 如 CLI 使用桌面钥匙串或用户级 D-Bus 会话存储 OAuth 凭据，可按需启用：
+# Environment=XDG_RUNTIME_DIR=/run/user/%U
+# Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%U/bus
+
+ExecStart=%h/qq-agent-runtime/.venv/bin/qq-agent-runtime cli-bridge --config %h/qq-agent-runtime/cli-bridge.yaml
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
