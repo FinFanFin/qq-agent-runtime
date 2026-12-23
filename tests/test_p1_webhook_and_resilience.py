@@ -1365,6 +1365,153 @@ class TestP1WebhookAndResilience(unittest.IsolatedAsyncioTestCase):
             self.assertIn("grp_removed_model", loaded_sess)
             self.assertNotIn("grp_removed_model", loaded_ov)
 
+    # ------------------------------------------------------------------
+    # CLI MCP web_fetch 补齐 + 代理透传 + 只读权限拒绝后不再误报空回复故障
+    # ------------------------------------------------------------------
+
+    async def test_cli_qq_mcp_web_fetch_ssrf_proxy_and_denied_tool_empty_reply(self) -> None:
+        from qq_bot.backends.acp_client import ACPClient
+        from qq_bot.backends.qq_mcp_server import DEFAULT_CASUAL_MCP_TOOLS, QQBotMCPServer
+        from qq_bot.backends.session_pool import ACPSessionPool
+        from qq_bot.config import CLIAgentConfig
+
+        self.assertIn("web_fetch", DEFAULT_CASUAL_MCP_TOOLS)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ctx_file = root / "turn_ctx.json"
+            ctx_file.write_text(
+                json.dumps({"group_id": "grp_1", "sender_id": "u_1", "trigger_row_id": 1}),
+                encoding="utf-8",
+            )
+
+            async def fake_web_get(url: str, headers: Optional[Dict[str, str]] = None, *, timeout: float = 10.0):
+                _ = timeout, headers
+                return (
+                    200,
+                    {"content-type": "text/html; charset=utf-8"},
+                    b"<html><head><title>qq-agent-runtime</title></head><body><h1>Official QQ Bot v2</h1></body></html>",
+                )
+
+            mcp_srv = QQBotMCPServer(
+                data_dir=root / "data",
+                skills_dir=ROOT / "skills",
+                staging_dir=root / "staging",
+                group_id="grp_1",
+                profile_name="casual",
+                allowed_tools=["qq_history", "web_fetch"],
+                turn_context_file=ctx_file,
+                dns_resolver=lambda host: ["93.184.216.34"] if host == "github.com" else ["127.0.0.1"],
+                web_http_getter=fake_web_get,
+            )
+
+            # 1) tools/list 包含 web_fetch
+            list_resp = await mcp_srv.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            assert list_resp is not None
+            names = {t["name"] for t in list_resp["result"]["tools"]}
+            self.assertIn("web_fetch", names)
+
+            # 2) 公网 URL 正常抓取
+            ok_resp = await mcp_srv.handle_rpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "web_fetch", "arguments": {"url": "https://github.com/FinFanFin/qq-agent-runtime"}},
+                }
+            )
+            assert ok_resp is not None
+            self.assertFalse(ok_resp["result"].get("isError"))
+            ok_text = ok_resp["result"]["content"][0]["text"]
+            self.assertIn("Official QQ Bot v2", ok_text)
+
+            # 3) 内网回环 URL 被 SSRF 严格拦截
+            ssrf_resp = await mcp_srv.handle_rpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "web_fetch", "arguments": {"url": "http://127.0.0.1:18766/health"}},
+                }
+            )
+            assert ssrf_resp is not None
+            self.assertTrue(ssrf_resp["result"].get("isError"))
+            self.assertIn("SSRF", ssrf_resp["result"]["content"][0]["text"])
+
+            # 4) ACPSessionPool 透传 proxy_url 并在 NO_PROXY 中直连 .qq.com 与回环
+            agent_cfg = CLIAgentConfig(
+                name="agy_casual",
+                mode="local_acp",
+                command=sys.executable,
+                cwd=str(root / "ws"),
+                proxy_url="http://127.0.0.1:7897",
+                no_proxy="127.0.0.1,localhost",
+                qq_mcp_enabled=True,
+                qq_mcp_data_dir=str(root / "data"),
+                qq_mcp_profile="casual",
+            )
+            pool = ACPSessionPool({"agy_casual": agent_cfg})
+            mcps, allowed_map, _ = pool._prepare_qq_mcp_session_binding(
+                agent_cfg,
+                conversation_key="grp_1",
+                turn_id="t_proxy",
+                turn_context={"sender_id": "u_1"},
+            )
+            self.assertIn("web_fetch", allowed_map["qq_bot"])
+            env_map = {item["name"]: item["value"] for item in mcps[0]["env"]}
+            self.assertEqual(env_map.get("HTTPS_PROXY"), "http://127.0.0.1:7897")
+            self.assertIn(".qq.com", env_map.get("NO_PROXY", ""))
+            self.assertIn("127.0.0.1", env_map.get("NO_PROXY", ""))
+
+            # 5) ACP readonly 拒绝 execute(curl) 且 CLI 随后空回复结束时，返回明确中文说明而非误报代理/配额错误
+            fake_acp_script = root / "fake_denied_acp.py"
+            fake_acp_script.write_text(
+                "\n".join(
+                    [
+                        "import json, sys",
+                        "for line in sys.stdin:",
+                        "    msg = json.loads(line)",
+                        "    mid = msg.get('id')",
+                        "    m = msg.get('method')",
+                        "    if m == 'initialize':",
+                        "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':1,'agentCapabilities':{}}}), flush=True)",
+                        "    elif m == 'session/new':",
+                        "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'sessionId':'s_deny'}}), flush=True)",
+                        "    elif m == 'session/prompt':",
+                        "        print(json.dumps({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'sessionId':'s_deny','toolCall':{'kind':'execute','title':'curl https://github.com/test'},'options':[{'optionId':'allow','kind':'allow_once'},{'optionId':'reject','kind':'reject_once'}]}}), flush=True)",
+                        "        _perm_resp = json.loads(sys.stdin.readline())",
+                        "        print(json.dumps({'jsonrpc':'2.0','id':mid,'result':{'stopReason':'end_turn'}}), flush=True)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cli_cfg = CLIAgentConfig(
+                name="agy_casual_test",
+                mode="local_acp",
+                command=sys.executable,
+                args=["-u", str(fake_acp_script)],
+                cwd=str(root),
+                permission_policy="readonly",
+            )
+            client = ACPClient(cli_cfg)
+            try:
+                await client.connect()
+                sid = await client.create_session()
+                turn_res = await client.prompt(
+                    session_id=sid,
+                    turn_id="t_deny",
+                    conversation_key="grp_1",
+                    prompt_text="看下这个 GitHub 链接",
+                    permission_policy="readonly",
+                )
+                self.assertIn("readonly", turn_res.reply_text)
+                self.assertIn("curl", turn_res.reply_text)
+                self.assertIn("web_fetch", turn_res.reply_text)
+                self.assertNotIn("请检查服务器代理", turn_res.reply_text)
+            finally:
+                await client.close()
+
 
 if __name__ == "__main__":
     unittest.main()

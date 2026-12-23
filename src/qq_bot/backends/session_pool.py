@@ -541,6 +541,20 @@ class ACPSessionPool:
         py_path = self._build_qq_mcp_pythonpath()
         if py_path:
             mcp_env.append({"name": "PYTHONPATH", "value": py_path})
+        if agent_cfg.proxy_url:
+            for pk in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+                mcp_env.append({"name": pk, "value": agent_cfg.proxy_url})
+            no_proxy_parts = [
+                p.strip()
+                for p in str(agent_cfg.no_proxy or "127.0.0.1,localhost").split(",")
+                if p.strip()
+            ]
+            for direct_dom in ("127.0.0.1", "localhost", ".qq.com", ".qq.com.cn"):
+                if direct_dom not in no_proxy_parts:
+                    no_proxy_parts.append(direct_dom)
+            eff_no_proxy = ",".join(no_proxy_parts)
+            mcp_env.append({"name": "NO_PROXY", "value": eff_no_proxy})
+            mcp_env.append({"name": "no_proxy", "value": eff_no_proxy})
 
         for ext in get_extensions():
             if ext.prepare_qq_mcp_spawn is not None:

@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from group_history import GroupHistoryStore, GroupMediaStore
 from qq_bot import __version__
+from qq_bot.config import WebSearchConfig
 from qq_bot.extensions import get_extensions
 from qq_bot.middleware.pipeline import ToolResult
 from qq_bot.tools.cron_scheduler import CronScheduler
@@ -42,6 +43,7 @@ from qq_bot.tools.group_memory import GroupMemoryStore
 from qq_bot.tools.qq_tools import build_qq_tools
 from qq_bot.tools.registry import ToolDefinition
 from qq_bot.tools.skills_loader import SkillsLoader
+from qq_bot.tools.web_tool import build_web_tools
 from qq_bot.types import OutboundImage, SendResult, TurnContext
 
 from .base import sanitize_error_message
@@ -55,6 +57,7 @@ DEFAULT_CASUAL_MCP_TOOLS: tuple[str, ...] = (
     "qq_send_image",
     "group_memory",
     "load_skill",
+    "web_fetch",
     "cron_manage",
 )
 
@@ -66,6 +69,7 @@ DEFAULT_WORK_MCP_TOOLS: tuple[str, ...] = (
     "group_memory",
     "load_skill",
     "skill_manage",
+    "web_fetch",
     "cron_manage",
 )
 
@@ -167,6 +171,7 @@ class QQBotMCPServer:
         extension_options: Optional[Mapping[str, Any]] = None,
         media_fetcher: Optional[Callable[..., Any]] = None,
         dns_resolver: Optional[Callable[[str], Sequence[str]]] = None,
+        web_http_getter: Optional[Callable[..., Any]] = None,
         **extra_extension_kwargs: Any,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
@@ -178,6 +183,8 @@ class QQBotMCPServer:
         self.platform = str(platform or "qqbot").strip() or "qqbot"
         self.turn_context_file = Path(turn_context_file).expanduser().resolve()
         self._media_fetcher = media_fetcher
+        self._dns_resolver = dns_resolver
+        self._web_http_getter = web_http_getter
         self._known_secrets: List[str] = []
 
         if not self.group_id:
@@ -242,6 +249,13 @@ class QQBotMCPServer:
         all_defs["load_skill"] = self.skills_loader.build_tool()
         all_defs["skill_manage"] = self.skills_loader.build_manage_tool()
         all_defs["cron_manage"] = self.cron_scheduler.build_tool()
+        for wt in build_web_tools(
+            WebSearchConfig(provider="none"),
+            http_getter=self._web_http_getter,
+            dns_resolver=self._dns_resolver,
+        ):
+            if wt.name == "web_fetch":
+                all_defs["web_fetch"] = wt
 
         for ext in get_extensions():
             if ext.setup_qq_mcp_tools is not None:

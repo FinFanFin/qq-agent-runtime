@@ -133,6 +133,7 @@ class _TurnCollector:
     has_non_empty_text: bool = False
     tool_calls_count: int = 0
     cancelled: bool = False
+    denied_tools: List[str] = field(default_factory=list)
     responded_perm_ids: set[Any] = field(default_factory=set)
     perm_tasks: Dict[Any, asyncio.Task[None]] = field(default_factory=dict)
 
@@ -721,6 +722,25 @@ class ACPClient:
             final_text = f"{final_text}\n\n[提示：回复达到单轮输出长度上限，可继续追问]"
 
         if not final_text:
+            if collector.denied_tools:
+                denied_desc = "、".join(collector.denied_tools[:3])
+                hint = (
+                    "如需查看网页或 GitHub 链接，可直接调用只读工具 `web_fetch`。"
+                    if collector.permission_policy == "readonly"
+                    else "如需执行写操作或命令，请在确认弹窗中批准或检查权限策略。"
+                )
+                return CLITurnResult(
+                    reply_text=(
+                        f"⛔ 当前场景（`{collector.permission_policy}`）拒绝了受限工具调用（{denied_desc}），任务未继续执行。\n"
+                        f"{hint}"
+                    ),
+                    external_session_id=session_id,
+                    stop_reason=stop_reason,
+                    cancelled=False,
+                    tool_calls_count=collector.tool_calls_count,
+                    agent_name=self.config.name,
+                    session_was_recreated=session_was_recreated,
+                )
             raise CLIBackendError(
                 code="empty_response",
                 message="CLI 返回了空回复",
@@ -1149,6 +1169,11 @@ class ACPClient:
         if collector.cancelled:
             await self._send_permission_outcome(collector, req_id, {"outcome": "cancelled"})
             return
+
+        if not approved:
+            label = sanitize_error_message(f"{kind or 'tool'}: {title}", max_chars=80)
+            if label and label not in collector.denied_tools and len(collector.denied_tools) < 5:
+                collector.denied_tools.append(label)
 
         chosen_opt = _select_permission_option_id(options, allow=approved)
         if chosen_opt:

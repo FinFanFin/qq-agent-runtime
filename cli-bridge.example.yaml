@@ -155,6 +155,7 @@ agents:
         - qq_send_image
         - group_memory
         - load_skill
+        - web_fetch
         - cron_manage
 
   agy_work:
@@ -188,4 +189,5 @@ agents:
         - group_memory
         - load_skill
         - skill_manage
+        - web_fetch
         - cron_manage

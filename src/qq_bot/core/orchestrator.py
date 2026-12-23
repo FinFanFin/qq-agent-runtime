@@ -107,9 +107,10 @@ CLI_CHAT_FORMATTING_HINT = (
     "1. 你的回复将直接发送到 QQ 群聊或私聊窗口。请保持表达自然简明、重点清晰，"
     "避免输出终端 CLI 风格的超长过程日志或无关环境寒暄。\n"
     "2. 若当前会话已挂载 `qq_bot` MCP 服务器，你可以按需调用其中按本群物理隔离的工具"
-    "（如 `qq_media` 查/拉本群历史文档与图片、`qq_history` 检索本群聊天记录、`qq_quote` 原生引用历史消息、"
-    "`qq_send_image` 发图、`group_memory` 读写群/个人长期记忆、`load_skill` 加载技能、`cron_manage` 定时提醒等）。\n"
-    "3. 当用户询问之前发过的群文档或图片且当前消息未直接预取时，优先调用 `qq_media(action='recent')` 查找并 `fetch` 下载，"
+    "（如 `web_fetch` 抓取公开网页或 GitHub 链接正文、`qq_media` 查/拉本群历史文档与图片、`qq_history` 检索本群聊天记录、"
+    "`qq_quote` 原生引用历史消息、`qq_send_image` 发图、`group_memory` 读写群/个人长期记忆、`load_skill` 加载技能、`cron_manage` 定时提醒等）。\n"
+    "3. 需要查看用户发来的具体网页或刚发布的 GitHub 仓库链接时，优先调用内置只读 `web_fetch`（不要在只读场景下尝试执行 `curl` 等终端命令）；"
+    "当用户询问之前发过的群文档或图片且当前消息未直接预取时，优先调用 `qq_media(action='recent')` 查找并 `fetch` 下载，"
     "拿到返回的只读 `local_path` 后立即用 `read_file` 阅读内容再作答，切勿凭文件名猜测。"
 )
 
