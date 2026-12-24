@@ -81,6 +81,27 @@ class QQWebSocketTransport:
     async def run_forever(self) -> None:
         self._stopping = False
         self._stop_event = asyncio.Event()
+        try:
+            await self._reconnect_loop()
+        finally:
+            # 回合可能在等待下一条连接上的审批或 /stop；仅在传输层退出时收尾，
+            # 包括在重连退避期间停止或被取消的情况。
+            await self._drain_dispatch_tasks()
+
+    async def _drain_dispatch_tasks(self) -> None:
+        tasks = tuple(self._dispatch_tasks)
+        if not tasks:
+            return
+        try:
+            await asyncio.wait(tasks, timeout=0.25)
+        finally:
+            pending = [task for task in tasks if not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _reconnect_loop(self) -> None:
         backoff = 1.0
         while not self._stopping:
             started_at = self._clock()
@@ -143,24 +164,23 @@ class QQWebSocketTransport:
             return False
 
         self._active_ws = ws
+        recv_task: Optional[asyncio.Task[Any]] = None
         heartbeat_task: Optional[asyncio.Task[None]] = None
         stop_task: asyncio.Task[bool] = asyncio.create_task(stop_ev.wait())
         connected_healthy = False
 
         try:
             while not self._stopping:
-                recv_task: asyncio.Task[Any] = asyncio.create_task(ws.recv())
-                done, _pending = await asyncio.wait(
-                    {recv_task, stop_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
+                recv_task = asyncio.create_task(ws.recv())
+                waiters = {recv_task, stop_task}
+                if heartbeat_task is not None:
+                    waiters.add(heartbeat_task)
+                done, _pending = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
                 if stop_task in done:
-                    if not recv_task.done():
-                        recv_task.cancel()
-                    try:
-                        await recv_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
+                    break
+                if heartbeat_task is not None and heartbeat_task in done:
+                    # 心跳发送失败时 recv() 仍可能阻塞，立即交给外层重连。
+                    heartbeat_task.result()
                     break
 
                 raw_frame = recv_task.result()
@@ -240,19 +260,10 @@ class QQWebSocketTransport:
                         self._spawn_dispatch_task(event_type, payload)
         finally:
             self._active_ws = None
-            if not stop_task.done():
-                stop_task.cancel()
-            try:
-                await stop_task
-            except asyncio.CancelledError:
-                pass
-
-            if heartbeat_task is not None:
-                heartbeat_task.cancel()
-                try:
-                    await heartbeat_task
-                except asyncio.CancelledError:
-                    pass
+            tasks = [t for t in (stop_task, recv_task, heartbeat_task) if t is not None]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
             if self._stopping and hasattr(ws, "close"):
                 try:
@@ -262,16 +273,8 @@ class QQWebSocketTransport:
                 except Exception:
                     pass
 
-            if self._dispatch_tasks:
-                pending_tasks = list(self._dispatch_tasks)
-                if self._stopping:
-                    _, still_pending = await asyncio.wait(pending_tasks, timeout=0.25)
-                    for t in still_pending:
-                        t.cancel()
-                    if still_pending:
-                        await asyncio.gather(*still_pending, return_exceptions=True)
-                else:
-                    await asyncio.gather(*pending_tasks, return_exceptions=True)
+            if self._stopping:
+                await self._drain_dispatch_tasks()
 
         return connected_healthy
 

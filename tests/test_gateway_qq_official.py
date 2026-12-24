@@ -19,8 +19,10 @@ import logging
 import sys
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -43,6 +45,7 @@ from qq_bot.gateway.qq_official import (  # noqa: E402
     OP_RESUME,
     QQApiError,
     QQOfficialGateway,
+    QQWebSocketTransport,
     extract_native_reference_id,
 )
 from qq_bot.middleware.approval import build_approval_keyboard  # noqa: E402
@@ -71,6 +74,172 @@ class _LogCaptureHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         self.messages.append(self.format(record))
+
+
+class _IdleWebSocket(_FakeWebSocket):
+    def __init__(self) -> None:
+        super().__init__([{"op": OP_HELLO}])
+        self.receiving = asyncio.Event()
+        self.recv_finished = asyncio.Event()
+
+    async def recv(self) -> Optional[str]:
+        if self._incoming:
+            return await super().recv()
+        self.receiving.set()
+        try:
+            await asyncio.Future()
+        finally:
+            self.recv_finished.set()
+
+
+class TestWebSocketLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_reconnect_does_not_wait_for_dispatch_needing_next_connection(self) -> None:
+        decision = asyncio.Event()
+        finished = asyncio.Event()
+        first = _FakeWebSocket([
+            {"op": OP_HELLO},
+            {"op": OP_DISPATCH, "t": "READY", "s": 41},
+            {"op": OP_DISPATCH, "t": "GROUP_AT_MESSAGE_CREATE", "s": 42},
+            {"op": OP_RECONNECT},
+        ])
+        second = _FakeWebSocket([
+            {"op": OP_HELLO},
+            {"op": OP_DISPATCH, "t": "RESUMED", "s": 43},
+            {"op": OP_DISPATCH, "t": "INTERACTION_CREATE", "s": 44},
+        ])
+        connections = iter((first, second))
+
+        @asynccontextmanager
+        async def connect(_url: str) -> AsyncIterator[_FakeWebSocket]:
+            yield next(connections)
+
+        async def dispatch(event_type: str, payload: Dict[str, Any]) -> None:
+            if event_type == "READY":
+                transport.session_id = "offline-session"
+            elif event_type == "GROUP_AT_MESSAGE_CREATE":
+                await decision.wait()
+                finished.set()
+            elif event_type == "INTERACTION_CREATE":
+                decision.set()
+
+        transport = QQWebSocketTransport(
+            QQGatewayConfig(),
+            token_getter=self._getter,
+            gateway_url_getter=self._getter,
+            on_dispatch=dispatch,
+            ws_connector=connect,
+        )
+        runner = asyncio.create_task(transport.run_forever())
+        try:
+            # 旧回合只能由重连后的交互解除；允许正常的重连退避。
+            await asyncio.wait_for(finished.wait(), timeout=5.0)
+            self.assertEqual(second.sent[0]["op"], OP_RESUME)
+            self.assertEqual(second.sent[0]["d"]["seq"], 42)
+        finally:
+            decision.set()
+            transport.stop()
+            await asyncio.wait_for(runner, timeout=1.0)
+
+    async def test_stop_during_backoff_cleans_up_previous_dispatch(self) -> None:
+        await self._check_stop_during_backoff(cancel_during_drain=False)
+
+    async def test_cancel_during_shutdown_still_reaps_dispatch(self) -> None:
+        await self._check_stop_during_backoff(cancel_during_drain=True)
+
+    async def _check_stop_during_backoff(self, *, cancel_during_drain: bool) -> None:
+        disconnected = asyncio.Event()
+        started = asyncio.Event()
+        cleaned_up = asyncio.Event()
+
+        @asynccontextmanager
+        async def connect(_url: str) -> AsyncIterator[_FakeWebSocket]:
+            yield _FakeWebSocket([
+                {"op": OP_DISPATCH, "t": "GROUP_AT_MESSAGE_CREATE"},
+                {"op": OP_RECONNECT},
+            ])
+            disconnected.set()
+
+        async def dispatch(event_type: str, payload: Dict[str, Any]) -> None:
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaned_up.set()
+
+        transport = QQWebSocketTransport(
+            QQGatewayConfig(),
+            token_getter=self._getter,
+            gateway_url_getter=self._getter,
+            on_dispatch=dispatch,
+            ws_connector=connect,
+        )
+        runner = asyncio.create_task(transport.run_forever())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            await asyncio.wait_for(disconnected.wait(), timeout=1.0)
+            self.assertFalse(cleaned_up.is_set())
+            if cancel_during_drain:
+                # 在旧连接已退出、传输层正等待回合自然结束时取消，不依赖 sleep 的时序。
+                waiting = asyncio.Event()
+                original_wait = asyncio.wait
+
+                async def observe_wait(*args: Any, **kwargs: Any) -> Any:
+                    waiting.set()
+                    return await original_wait(*args, **kwargs)
+
+                with patch.object(asyncio, "wait", observe_wait):
+                    transport.stop()
+                    await asyncio.wait_for(waiting.wait(), timeout=1.0)
+                    runner.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(runner, timeout=1.0)
+        finally:
+            transport.stop()
+            if not runner.cancelled():
+                await asyncio.wait_for(runner, timeout=1.0)
+        self.assertTrue(cleaned_up.is_set())
+
+    async def test_cancelling_connection_reaps_blocked_recv(self) -> None:
+        ws = _IdleWebSocket()
+        transport = QQWebSocketTransport(
+            QQGatewayConfig(),
+            token_getter=self._getter,
+            gateway_url_getter=self._getter,
+            on_dispatch=AsyncMock(),
+        )
+        connection = asyncio.create_task(transport.serve_ws_connection(ws))
+        try:
+            await asyncio.wait_for(ws.receiving.wait(), timeout=1.0)
+        finally:
+            connection.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(connection, timeout=1.0)
+        self.assertTrue(ws.recv_finished.is_set())
+
+    async def test_heartbeat_failure_interrupts_idle_recv(self) -> None:
+        async def fail_heartbeat(ws: _IdleWebSocket, interval_seconds: float) -> None:
+            await ws.receiving.wait()
+            raise ConnectionError("heartbeat send failed")
+
+        transport = QQWebSocketTransport(
+            QQGatewayConfig(),
+            token_getter=self._getter,
+            gateway_url_getter=self._getter,
+            on_dispatch=AsyncMock(),
+        )
+        ws = _IdleWebSocket()
+        with patch.object(transport, "_heartbeat_loop", fail_heartbeat):
+            connection = asyncio.create_task(transport.serve_ws_connection(ws))
+            try:
+                with self.assertRaisesRegex(ConnectionError, "heartbeat send failed"):
+                    await asyncio.wait_for(asyncio.shield(connection), timeout=1.0)
+            finally:
+                transport.stop()
+                await asyncio.wait_for(asyncio.gather(connection, return_exceptions=True), timeout=1.0)
+        self.assertTrue(ws.recv_finished.is_set())
+
+    async def _getter(self) -> str:
+        return "offline"
 
 
 class TestQQOfficialGateway(unittest.IsolatedAsyncioTestCase):
