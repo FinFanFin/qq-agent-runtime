@@ -943,6 +943,7 @@ class TestP1WebhookAndResilience(unittest.IsolatedAsyncioTestCase):
 
             group_a_entered_llm = asyncio.Event()
             release_group_a = asyncio.Event()
+            group_a_replied = asyncio.Event()
             group_b_replied = asyncio.Event()
             sent_by_group: Dict[str, List[str]] = {}
 
@@ -959,7 +960,9 @@ class TestP1WebhookAndResilience(unittest.IsolatedAsyncioTestCase):
                         else str(body.get("content") or "")
                     )
                     sent_by_group.setdefault(gid, []).append(txt)
-                    if gid == "grp_b":
+                    if gid == "grp_a":
+                        group_a_replied.set()
+                    elif gid == "grp_b":
                         group_b_replied.set()
                 return 200, {"id": "out_msg"}
 
@@ -1034,8 +1037,10 @@ class TestP1WebhookAndResilience(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sent_by_group.get("grp_b"), ["B群即时回复完成"])
                 self.assertNotIn("grp_a", sent_by_group)  # A 群此时仍在等待
 
-                # 3) 放行 A 群并优雅结束 WS 连接，A 群也正常收尾
+                # 3) 放行 A 群，显式等待 A 群回复完成，再优雅停止并回收 WS 派发任务
                 release_group_a.set()
+                await asyncio.wait_for(group_a_replied.wait(), timeout=2.0)
+                gw.stop()
                 await ws.queue.put(None)
                 await asyncio.wait_for(serve_task, timeout=2.0)
                 self.assertEqual(sent_by_group.get("grp_a"), ["A群慢回复完成"])
